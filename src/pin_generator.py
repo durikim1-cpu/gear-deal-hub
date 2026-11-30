@@ -332,11 +332,66 @@ def _format_spec_label(key: str) -> str:
     }.get(label, label[:14])
 
 
-def _short_val(val: object, limit: int = 22) -> str:
-    txt = _ascii_clean(str(val))
-    if len(txt) <= limit:
-        return txt
-    return textwrap.shorten(txt, width=limit, placeholder="...")
+def _draw_auto_wrapped(
+    draw: ImageDraw.ImageDraw,
+    text: str,
+    x: int,
+    y: int,
+    max_w: int,
+    max_lines: int,
+    font_candidates: list[str],
+    base_size: int,
+    min_size: int,
+    fill: str,
+    line_gap: int = 4,
+) -> int:
+    """Wrap text by pixel width; shrink font down to min_size so full text fits without ellipsis."""
+    s = _ascii_clean(text)
+    if not s:
+        return y
+    size = base_size
+    fnt = _load_font(font_candidates, size)
+    lines: list[str] = [s]
+    while size >= min_size:
+        fnt = _load_font(font_candidates, size)
+        # Measure word-by-word wrap without ellipsis first
+        words = s.split()
+        cand_lines: list[str] = []
+        cur = ""
+        overflowed = False
+        for w in words:
+            cand = f"{cur} {w}".strip()
+            if _text_w(draw, cand, fnt) <= max_w:
+                cur = cand
+            else:
+                if cur:
+                    cand_lines.append(cur)
+                    cur = w
+                    if _text_w(draw, w, fnt) > max_w:
+                        overflowed = True
+                else:
+                    cand_lines.append(w)
+                    cur = ""
+                    overflowed = True
+        if cur:
+            cand_lines.append(cur)
+        if not overflowed and len(cand_lines) <= max_lines:
+            lines = cand_lines
+            break
+        size -= 2
+    else:
+        fnt = _load_font(font_candidates, min_size)
+        lines = _wrap_px(draw, s, fnt, max_w, max_lines)
+
+    step = size + line_gap
+    for ln in lines:
+        draw.text((x, y), ln, font=fnt, fill=fill)
+        y += step
+    return y
+
+
+def _short_val(val: object, limit: int = 80) -> str:
+    return _ascii_clean(str(val))
 
 
 def _fit(text: str, width: int, lines: int = 2) -> str:
@@ -464,37 +519,35 @@ def render_vs_pin_card(pair: dict, items_by_id: dict[str, dict], out_path: Path,
 
     for idx, (metric, va, vb, win) in enumerate(rows):
         draw.line((56, y, W - 56, y), fill=C_RULE, width=1)
-        draw.text((64, y + 16), _fit_line_px(draw, metric, f_metric, 188), font=f_metric, fill=C_MUTED)
+        _draw_auto_wrapped(draw, metric, 64, y + 12, 188, 2, FONT_CANDIDATES_BOLD, 23, 18, C_MUTED, line_gap=2)
         is_tier = idx == 0
-        fa = _load_font(FONT_MONO_BOLD, 28) if is_tier else (f_val_b if win == "A" else f_val_r)
-        fb = _load_font(FONT_MONO_BOLD, 28) if is_tier else (f_val_b if win == "B" else f_val_r)
-        va_fit = _fit_line_px(draw, va, fa, 340)
-        vb_fit = _fit_line_px(draw, vb, fb, 316)
-        draw.text((264, y + 15), va_fit, font=fa, fill=C_ORANGE if (is_tier and win == "A") else C_INK)
-        draw.text((624, y + 15), vb_fit, font=fb, fill=C_ORANGE if (is_tier and win == "B") else C_INK)
-        if win == "A":
-            w_a = max(120, _text_w(draw, va_fit, fa))
-            draw.rectangle((264, y + row_h - 14, min(580, 264 + w_a), y + row_h - 8), fill=C_ORANGE)
-        elif win == "B":
-            w_b = max(120, _text_w(draw, vb_fit, fb))
-            draw.rectangle((624, y + row_h - 14, min(940, 624 + w_b), y + row_h - 8), fill=C_ORANGE)
+        if is_tier:
+            fa = _load_font(FONT_MONO_BOLD, 28)
+            fb = _load_font(FONT_MONO_BOLD, 28)
+            draw.text((264, y + 14), va, font=fa, fill=C_ORANGE if win == "A" else C_INK)
+            draw.text((624, y + 14), vb, font=fb, fill=C_ORANGE if win == "B" else C_INK)
+            if win == "A":
+                w_a = max(110, _text_w(draw, va, fa))
+                draw.rectangle((264, y + row_h - 14, min(580, 264 + w_a), y + row_h - 8), fill=C_ORANGE)
+            elif win == "B":
+                w_b = max(110, _text_w(draw, vb, fb))
+                draw.rectangle((624, y + row_h - 14, min(940, 624 + w_b), y + row_h - 8), fill=C_ORANGE)
+        else:
+            _draw_auto_wrapped(draw, va, 264, y + 10, 340, 2, FONT_CANDIDATES_BOLD if win == "A" else FONT_CANDIDATES_REG, 22, 17, C_INK, line_gap=3)
+            _draw_auto_wrapped(draw, vb, 624, y + 10, 316, 2, FONT_CANDIDATES_BOLD if win == "B" else FONT_CANDIDATES_REG, 22, 17, C_INK, line_gap=3)
         y += row_h
 
     # Bottom 2-col green-bordered PICK A IF / PICK B IF boxes
     box_top = 1144
     draw.line((56, box_top - 14, W - 56, box_top - 14), fill=C_INK, width=2)
     f_pick_h = _load_font(FONT_MONO_BOLD, 20)
-    f_pick_b = _load_font(FONT_CANDIDATES_BOLD, 22)
     for bx0, title, cond in [
         (56, f"PICK {name_a.upper()} IF...", pair["en"]["cond_a"]),
         (516, f"PICK {name_b.upper()} IF...", pair["en"]["cond_b"]),
     ]:
         draw.rounded_rectangle((bx0, box_top, bx0 + 428, 1362), radius=14, fill=C_CARD_BG, outline=C_GREEN, width=3)
         draw.text((bx0 + 22, box_top + 18), _fit_line_px(draw, title, f_pick_h, 384), font=f_pick_h, fill=C_GREEN)
-        ly = box_top + 54
-        for ln in _wrap_px(draw, cond, f_pick_b, 384, 4):
-            draw.text((bx0 + 22, ly), ln, font=f_pick_b, fill=C_INK)
-            ly += 33
+        _draw_auto_wrapped(draw, cond, bx0 + 22, box_top + 54, 384, 4, FONT_CANDIDATES_BOLD, 22, 18, C_INK, line_gap=6)
 
     _draw_editorial_footer(draw, domain_label)
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -531,14 +584,15 @@ def render_pin_card(item: dict, out_path: Path, domain_label: str) -> None:
     for idx, (k, v) in enumerate(spec_rows):
         draw.line((rx, sy, W - 56, sy), fill=C_RULE, width=1)
         f_k = _load_font(FONT_MONO_BOLD, 18)
-        draw.text((rx, sy + 12), _fit_line_px(draw, k.upper(), f_k, 412), font=f_k, fill=C_SUB)
-        val_f = _load_font(FONT_MONO_BOLD, 28) if idx == 0 else _load_font(FONT_CANDIDATES_BOLD, 24)
-        v_fit = _fit_line_px(draw, v, val_f, 412)
-        draw.text((rx, sy + 36), v_fit, font=val_f, fill=C_ORANGE if idx == 0 else C_INK)
+        draw.text((rx, sy + 8), _fit_line_px(draw, k.upper(), f_k, 412), font=f_k, fill=C_SUB)
         if idx == 0:
-            w_t = max(72, _text_w(draw, v_fit, val_f))
-            draw.rectangle((rx, sy + 70, rx + w_t, sy + 75), fill=C_ORANGE)
-        sy += 76
+            val_f = _load_font(FONT_MONO_BOLD, 28)
+            draw.text((rx, sy + 32), v, font=val_f, fill=C_ORANGE)
+            w_t = max(72, _text_w(draw, v, val_f))
+            draw.rectangle((rx, sy + 66, rx + w_t, sy + 71), fill=C_ORANGE)
+        else:
+            _draw_auto_wrapped(draw, v, rx, sy + 30, 412, 2, FONT_CANDIDATES_BOLD, 23, 17, C_INK, line_gap=2)
+        sy += 78
 
     # Middle: Key Strength (Green left bar) + THE 1 FLAW (Orange box)
     y = hero_bot + 16
@@ -549,26 +603,17 @@ def render_pin_card(item: dict, out_path: Path, domain_label: str) -> None:
     draw.rounded_rectangle((56, y, W - 56, y + 134), radius=14, fill=C_CARD_BG, outline=C_RULE, width=2)
     draw.rectangle((56, y, 68, y + 134), fill=C_GREEN)
     draw.text((88, y + 16), "WHY IT STANDS OUT", font=_load_font(FONT_MONO_BOLD, 20), fill=C_GREEN)
-    f_pro = _load_font(FONT_CANDIDATES_BOLD, 24)
-    py = y + 48
-    for ln in _wrap_px(draw, item["en"]["pros"][0], f_pro, 836, 2):
-        draw.text((88, py), ln, font=f_pro, fill=C_INK)
-        py += 36
+    _draw_auto_wrapped(draw, item["en"]["pros"][0], 88, y + 48, 836, 2, FONT_CANDIDATES_BOLD, 24, 19, C_INK, line_gap=6)
 
     y += 152
     # THE 1 FLAW
     draw.rounded_rectangle((56, y, W - 56, y + 156), radius=14, fill="#FDF3EC", outline=C_ORANGE, width=3)
     draw.text((84, y + 16), "THE 1 FLAW BEFORE YOU BUY", font=_load_font(FONT_MONO_BOLD, 21), fill=C_ORANGE)
-    f_con = _load_font(FONT_CANDIDATES_BOLD, 24)
-    cy = y + 52
-    for ln in _wrap_px(draw, item["en"]["cons"][0], f_con, 840, 3):
-        draw.text((84, cy), ln, font=f_con, fill=C_INK)
-        cy += 34
+    _draw_auto_wrapped(draw, item["en"]["cons"][0], 84, y + 52, 840, 3, FONT_CANDIDATES_BOLD, 24, 19, C_INK, line_gap=6)
 
     # Bottom 2-col Amazon US vs Direct Import Checklist
     y = 1094
     draw.line((56, y - 16, W - 56, y - 16), fill=C_INK, width=2)
-    f_chk = _load_font(FONT_CANDIDATES_BOLD, 22)
     for bx0, accent, title, bullets in [
         (
             56,
@@ -580,15 +625,14 @@ def render_pin_card(item: dict, out_path: Path, domain_label: str) -> None:
             516,
             C_ORANGE,
             "DIRECT IMPORT CHECK",
-            ["+ 7-14d transit lead time", "+ Check import fees at checkout", "+ Compare live store total"],
+            ["+ 7-14d transit lead time", "+ Check import fees & duty", "+ Compare live store total"],
         ),
     ]:
         draw.rounded_rectangle((bx0, y, bx0 + 428, 1360), radius=14, fill=C_CARD_BG, outline=accent, width=3)
         draw.text((bx0 + 22, y + 18), title, font=_load_font(FONT_MONO_BOLD, 21), fill=accent)
-        by = y + 60
+        by = y + 58
         for b in bullets:
-            draw.text((bx0 + 22, by), _fit_line_px(draw, b, f_chk, 384), font=f_chk, fill=C_INK)
-            by += 44
+            by = _draw_auto_wrapped(draw, b, bx0 + 22, by, 384, 2, FONT_CANDIDATES_BOLD, 22, 18, C_INK, line_gap=3) + 18
         draw.text((bx0 + 22, 1320), "Check live price on Hub ->", font=_load_font(FONT_MONO_BOLD, 18), fill=C_SUB)
 
     _draw_editorial_footer(draw, domain_label)
@@ -646,32 +690,22 @@ def render_guide_or_tool_pin(
     draw.line((56, y, W - 56, y), fill=C_INK, width=2)
     draw.text((64, y + 12), _fit_line_px(draw, table_title.upper(), _load_font(FONT_MONO_BOLD, 21), 872), font=_load_font(FONT_MONO_BOLD, 21), fill=C_ORANGE)
     y += 48
-    f_tl = _load_font(FONT_CANDIDATES_BOLD, 22)
-    f_tr = _load_font(FONT_CANDIDATES_REG, 22)
     for idx, (col_l, col_r) in enumerate(table_rows[:4]):
         draw.line((56, y, W - 56, y), fill=C_RULE, width=1)
-        draw.text((64, y + 16), f"0{idx + 1}", font=_load_font(FONT_MONO_BOLD, 22), fill=C_ORANGE)
-        draw.text((112, y + 16), _fit_line_px(draw, col_l, f_tl, 268), font=f_tl, fill=C_INK)
-        draw.text((396, y + 16), _fit_line_px(draw, col_r, f_tr, 540), font=f_tr, fill=C_MUTED)
+        draw.text((64, y + 14), f"0{idx + 1}", font=_load_font(FONT_MONO_BOLD, 22), fill=C_ORANGE)
+        _draw_auto_wrapped(draw, col_l, 112, y + 10, 268, 2, FONT_CANDIDATES_BOLD, 22, 17, C_INK, line_gap=3)
+        _draw_auto_wrapped(draw, col_r, 396, y + 10, 544, 2, FONT_CANDIDATES_REG, 22, 17, C_MUTED, line_gap=3)
         y += 74
 
     # Orange Caveat Box + Green Verdict Strip
     cav_top = max(y + 18, 996)
     draw.rounded_rectangle((56, cav_top, W - 56, 1208), radius=14, fill="#FDF3EC", outline=C_ORANGE, width=3)
     draw.text((84, cav_top + 18), _fit_line_px(draw, caveat_title.upper(), _load_font(FONT_MONO_BOLD, 20), 840), font=_load_font(FONT_MONO_BOLD, 20), fill=C_ORANGE)
-    f_cav = _load_font(FONT_CANDIDATES_BOLD, 23)
-    cy = cav_top + 54
-    for ln in _wrap_px(draw, caveat_body, f_cav, 840, 4):
-        draw.text((84, cy), ln, font=f_cav, fill=C_INK)
-        cy += 34
+    _draw_auto_wrapped(draw, caveat_body, 84, cav_top + 54, 840, 4, FONT_CANDIDATES_BOLD, 23, 18, C_INK, line_gap=6)
 
     draw.rounded_rectangle((56, 1232, W - 56, 1360), radius=14, fill=C_CARD_BG, outline=C_GREEN, width=3)
     draw.text((84, 1248), "HOW TO USE THIS GUIDE", font=_load_font(FONT_MONO_BOLD, 20), fill=C_GREEN)
-    f_ver = _load_font(FONT_CANDIDATES_BOLD, 22)
-    vy = 1282
-    for ln in _wrap_px(draw, verdict_note, f_ver, 840, 2):
-        draw.text((84, vy), ln, font=f_ver, fill=C_INK)
-        vy += 32
+    _draw_auto_wrapped(draw, verdict_note, 84, 1282, 840, 2, FONT_CANDIDATES_BOLD, 22, 17, C_INK, line_gap=5)
 
     _draw_editorial_footer(draw, domain_label)
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -696,27 +730,27 @@ def pin_plan(approved_items: list[dict], cfg: dict, max_pins: int = 52) -> list[
     base_url = cfg["site"]["base_url"].rstrip("/")
     items_by_id = {it["id"]: it for it in approved_items}
     plan: list[dict] = [
-        {"kind": "tool", "key": "macbook-dock-checker", "png": "v2-tool-macbook-dock-checker.png",
+        {"kind": "tool", "key": "macbook-dock-checker", "png": "v3-tool-macbook-dock-checker.png",
          "path": "/en/tools/macbook-dock-checker/",
          "title": "MacBook Dual-Monitor Dock Compatibility Checker (M1 / M2 / M3 / M4 Fix)",
          "desc": "Avoid dual-HDMI MST hubs that mirror screens on macOS. Check whether your MacBook chip needs DisplayLink or Clamshell Thunderbolt 4."},
-        {"kind": "tool", "key": "ali-promo-calculator", "png": "v2-tool-ali-promo-calculator.png",
+        {"kind": "tool", "key": "ali-promo-calculator", "png": "v3-tool-ali-promo-calculator.png",
          "path": "/en/tools/ali-promo-calculator/",
          "title": "AliExpress Promo Code & Customs Calculator (Coins, Store Coupon, Code Tiers)",
          "desc": "Stack coins, the seller coupon and the promo-code tier in the right order, then check whether an import line applies before you pay."},
     ]
     for g in GUIDES_EN:
-        plan.append({"kind": "guide", "key": g["slug"], "png": f"v2-guide-{g['slug']}.png", "path": f"/en/guides/{g['slug']}/",
+        plan.append({"kind": "guide", "key": g["slug"], "png": f"v3-guide-{g['slug']}.png", "path": f"/en/guides/{g['slug']}/",
                      "title": g["title"], "desc": f"{g['summary']} Caveat: {g['exclusions'][0]}"})
     for pair in active_pairs(items_by_id):
         a, b = items_by_id[pair["a"]], items_by_id[pair["b"]]
-        plan.append({"kind": "vs", "key": pair["slug"], "png": f"v2-vs-{pair['slug']}.png", "path": f"/en/vs/{pair['slug']}/",
+        plan.append({"kind": "vs", "key": pair["slug"], "png": f"v3-vs-{pair['slug']}.png", "path": f"/en/vs/{pair['slug']}/",
                      "title": f"{vs_name(pair['a'], a)} vs {vs_name(pair['b'], b)}: Which One Fits Your Setup",
                      "desc": f"{pair['en']['dek']} Head-to-head specs, drawbacks and two conditional winners."})
     plan = plan[:max_pins]
     for item in _ranked_products(approved_items)[: max(0, max_pins - len(plan))]:
         slug = product_slug(item["id"])
-        plan.append({"kind": "product", "key": item["id"], "png": f"v2-p-{slug}.png", "path": f"/en/p/{slug}/",
+        plan.append({"kind": "product", "key": item["id"], "png": f"v3-p-{slug}.png", "path": f"/en/p/{slug}/",
                      "title": f"{item['en']['title']} — Compatibility & Real-World Caveats",
                      "desc": f"{item['en']['summary']} Caveat before buying: {item['en']['cons'][0]}"})
     for entry in plan:
