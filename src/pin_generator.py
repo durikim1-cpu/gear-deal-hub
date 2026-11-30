@@ -1,30 +1,54 @@
-"""Pinterest 1000x1500 problem/setup infographic generator & RSS 2.0 Media Feed builder.
+"""Pinterest 1000x1500 Field Notes Review (V2-C1) infographic generator & RSS 2.0 Media Feed builder.
 
-Implements Topic 2 & Topic 3 Consensus:
+Implements Topic 2 & Topic 3 Consensus + V2-C1 Editorial Field Notes Review aesthetic:
 - ZERO static Amazon/AliExpress dollar prices or % discount badges on PNG cards or in RSS descriptions.
-- 52 evergreen pins by default: 2 interactive tools, 12 EN buying guides, 15 EN head-to-head VS battles, and the
-  top 23 standalone products ranked by Amazon-rationale (never by AliExpress discount).
-- Strict 1:1 unique URL mapping per pin (zero duplicate URL spam) with transparent Hub landing + #affiliate & Amazon disclosure.
-- Korean feed (/ko/feed.xml) keeps the Naver Search Advisor RSS format: host-root channel link, canonical item URLs
-  without query params, no atom namespace, staggered +0900 pubDates.
+  Coarse price-tier symbols ($, $$, $$$, $$$$ — no digits) communicate relative budget tier safely.
+- Real 360x360 product photography (data/product_images/*.webp) seamlessly blended onto warm archival
+  paper (#F3EEE4) via ImageChops.multiply (with automatic white-frame fallback for studio shots).
+- 52 evergreen pins by default: 2 interactive tools, 12 EN buying guides, 15 EN head-to-head VS battles,
+  and the top 23 standalone products ranked by Amazon-rationale (never by AliExpress discount).
+- Strict 1:1 unique URL mapping per pin (zero duplicate URL spam) with transparent Hub landing +
+  #affiliate & verbatim Amazon Associates disclosure.
+- Korean feed (/ko/feed.xml) keeps the Naver Search Advisor RSS format: host-root channel link,
+  canonical item URLs without query params, no atom namespace, staggered +0900 pubDates.
 """
 
 from __future__ import annotations
 
 import html
+import random
 import re
 import textwrap
 from datetime import datetime, timedelta, timezone
 from email.utils import format_datetime
 from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont, ImageOps
 
 from src.affiliate import DISCLOSURE_EN, DISCLOSURE_KO
 from src.site_builder import CATEGORY_LABELS_EN, product_slug
 from src.tools_and_guides import GUIDES_EN, GUIDES_KO
 from src.vs_battles import active_pairs, vs_name
 
+IMAGES_DIR = Path(__file__).resolve().parent.parent / "data" / "product_images"
+
+# V2-C1 "Field Notes Review" Palette
+C_BG = "#F3EEE4"
+C_FOOTER_BG = "#E7DFD1"
+C_CARD_BG = "#FAF6EE"
+C_INK = "#1C1B19"
+C_ORANGE = "#F2551D"
+C_RULE = "#D8CFBF"
+C_GREEN = "#2E6A4F"
+C_MUTED = "#575148"
+C_SUB = "#6D665C"
+
+FONT_SERIF_BOLD = [
+    "C:/Windows/Fonts/georgiab.ttf",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf",
+    "/usr/share/fonts/truetype/liberation/LiberationSerif-Bold.ttf",
+    "/usr/share/fonts/truetype/freefont/FreeSerifBold.ttf",
+]
 FONT_CANDIDATES_BOLD = [
     "C:/Windows/Fonts/segoeuib.ttf",
     "C:/Windows/Fonts/arialbd.ttf",
@@ -37,6 +61,13 @@ FONT_CANDIDATES_REG = [
     "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
     "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
 ]
+FONT_MONO_BOLD = [
+    "C:/Windows/Fonts/consolab.ttf",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf",
+    "/usr/share/fonts/truetype/liberation/LiberationMono-Bold.ttf",
+]
+
+_PAPER_CACHE: Image.Image | None = None
 
 
 def _load_font(candidates: list[str], size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
@@ -64,189 +95,208 @@ def _evergreen_copy(text: str) -> str:
 
 def _ascii_clean(text: str) -> str:
     cleaned = re.sub(r"[가-힣]+", "", _evergreen_copy(str(text)))
+    cleaned = cleaned.replace("✓", "+").replace("→", "->").replace("▸", ">").replace("—", "-").replace("–", "-")
     cleaned = re.sub(r"\(\s*\)", "", cleaned)
     cleaned = re.sub(r"\s{2,}", " ", cleaned).strip(" ·-/,")
     return cleaned
 
 
-def _render_card_canvas(
-    *,
-    badge_left: str,
-    badge_right: str,
-    headline: str,
-    subtitle: str,
-    chips: list[str],
-    left_box_title: str,
-    left_box_lines: list[str],
-    right_box_title: str,
-    right_box_lines: list[str],
-    banner_text: str,
-    caveat_title: str,
-    caveat_body: str,
-    footer_note: str,
-    domain_label: str,
-    out_path: Path,
-    thumb_path: Path | None = None,
-) -> None:
-    """Render a crisp 1000x1500 (2:3 vertical) price-free decision infographic PNG."""
-    W, H = 1000, 1500
-    img = Image.new("RGB", (W, H), "#F4F6F8")
-    draw = ImageDraw.Draw(img)
+def _price_tier(item: dict) -> tuple[str, int]:
+    """Return coarse price-tier symbol ($, $$, $$$, $$$$ — strictly digit-free) and rank 1..4."""
+    usd = float(item.get("msrp_usd") or 0)
+    if usd <= 0:
+        krw = float(item.get("msrp_krw") or 0)
+        usd = krw / 1400.0 if krw > 0 else 65.0
+    if usd < 45:
+        return "$", 1
+    if usd < 95:
+        return "$$", 2
+    if usd < 185:
+        return "$$$", 3
+    return "$$$$", 4
 
-    f_tag = _load_font(FONT_CANDIDATES_BOLD, 22)
-    f_h1 = _load_font(FONT_CANDIDATES_BOLD, 42 if thumb_path else 44)
-    f_sub = _load_font(FONT_CANDIDATES_REG, 25 if thumb_path else 26)
-    f_chip = _load_font(FONT_CANDIDATES_BOLD, 22)
-    f_store = _load_font(FONT_CANDIDATES_BOLD, 25)
-    f_box_body = _load_font(FONT_CANDIDATES_REG, 24)
-    f_banner = _load_font(FONT_CANDIDATES_BOLD, 26)
-    f_con_h = _load_font(FONT_CANDIDATES_BOLD, 24)
-    f_con = _load_font(FONT_CANDIDATES_REG, 26)
-    f_cta = _load_font(FONT_CANDIDATES_BOLD, 22)
-    f_disc = _load_font(FONT_CANDIDATES_REG, 18)
 
-    draw.rounded_rectangle((44, 44, W - 44, H - 44), radius=32, fill="#FFFFFF", outline="#E2E6EC", width=3)
+def _paper_canvas(W: int = 1000, H: int = 1500) -> Image.Image:
+    """Return a fresh copy of the deterministic warm-paper V2-C1 base canvas."""
+    global _PAPER_CACHE
+    if _PAPER_CACHE is None or _PAPER_CACHE.size != (W, H):
+        base = Image.new("RGB", (W, H), C_BG)
+        rng = random.Random(2026)
+        n = Image.new("L", (W // 2, H // 2), 128)
+        px = n.load()
+        for yy in range(n.height):
+            for xx in range(n.width):
+                px[xx, yy] = 128 + rng.randint(-7, 7)
+        _PAPER_CACHE = Image.blend(base, n.resize((W, H), Image.Resampling.NEAREST).convert("RGB"), 0.042).convert("RGBA")
+    return _PAPER_CACHE.copy()
 
-    draw.rounded_rectangle((88, 88, 560, 140), radius=12, fill="#EEF1F5")
-    draw.text((110, 100), _ascii_clean(badge_left)[:34].upper(), fill="#374151", font=f_tag)
-    draw.text((W - 340, 100), _ascii_clean(badge_right)[:24].upper(), fill="#0F766E", font=f_tag)
 
-    has_thumb = bool(thumb_path and thumb_path.exists())
-    if has_thumb and thumb_path is not None:
-        draw.rounded_rectangle((W - 320, 168, W - 88, 400), radius=20, fill="#FFFFFF", outline="#E2E6EC", width=2)
-        try:
-            p_im = Image.open(thumb_path).convert("RGB").resize((208, 208), Image.Resampling.LANCZOS)
-            img.paste(p_im, (W - 308, 180))
-        except OSError:
-            has_thumb = False
+def _product_image_path(item_id: str) -> Path | None:
+    slug = product_slug(item_id)
+    p = IMAGES_DIR / f"{slug}.webp"
+    return p if p.exists() else None
 
-    head_w = 21 if has_thumb else 31
-    sub_w = 37 if has_thumb else 54
 
-    y = 172
-    for line in textwrap.wrap(_ascii_clean(headline) or "Hardware Compatibility Guide", width=head_w)[:3]:
-        draw.text((88, y), line, fill="#111827", font=f_h1)
-        y += 52 if has_thumb else 56
+def _is_white_bg(im_rgb: Image.Image) -> bool:
+    w, h = im_rgb.size
+    samples = [
+        im_rgb.getpixel((2, 2)),
+        im_rgb.getpixel((w - 3, 2)),
+        im_rgb.getpixel((2, h - 3)),
+        im_rgb.getpixel((w - 3, h - 3)),
+    ]
+    avg = sum((r + g + b) / 3.0 for r, g, b in samples) / 4.0
+    return avg >= 235.0
 
-    y += 10
-    for line in textwrap.wrap(_ascii_clean(subtitle), width=sub_w)[:3]:
-        draw.text((88, y), line, fill="#4B5563", font=f_sub)
-        y += 34
 
-    y = max(y + 16, 424 if has_thumb else y + 16)
-    cx = 88
-    for sp in chips[:3]:
-        label = _ascii_clean(sp)[:26]
-        if len(label) < 3:
-            continue
-        bx0, _, bx1, _ = draw.textbbox((0, 0), label, font=f_chip)
-        pill_w = (bx1 - bx0) + 34
-        if cx + pill_w > W - 88:
+def _place_product_photo(canvas: Image.Image, img_path: Path | None, cx: int, cy: int, box_w: int, box_h: int) -> None:
+    """Composite a real product photo seamlessly onto the warm paper canvas."""
+    if not img_path or not img_path.exists():
+        return
+    try:
+        im = Image.open(img_path).convert("RGB")
+    except OSError:
+        return
+
+    white_bg = _is_white_bg(im)
+    if white_bg:
+        bg = Image.new("RGB", im.size, (255, 255, 255))
+        diff = ImageChops.difference(im, bg).convert("L")
+        bbox = diff.point(lambda p: 255 if p > 12 else 0).getbbox()
+        if bbox:
+            pad = 6
+            im = im.crop((max(0, bbox[0] - pad), max(0, bbox[1] - pad), min(im.width, bbox[2] + pad), min(im.height, bbox[3] + pad)))
+        im = ImageOps.contain(im, (box_w, box_h), Image.Resampling.LANCZOS)
+        im = im.filter(ImageFilter.UnsharpMask(radius=1.4, percent=70, threshold=2))
+        px0 = cx - im.width // 2
+        py0 = cy - im.height // 2
+
+        # Soft elliptical ground shadow
+        sh = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
+        sw = max(40, int(im.width * 0.42))
+        ImageDraw.Draw(sh).ellipse(
+            (cx - sw, py0 + im.height - 12, cx + sw, py0 + im.height + 18),
+            fill=(28, 27, 25, 48),
+        )
+        canvas.alpha_composite(sh.filter(ImageFilter.GaussianBlur(13)))
+
+        crop = canvas.crop((px0, py0, px0 + im.width, py0 + im.height)).convert("RGB")
+        canvas.paste(ImageChops.multiply(crop, im), (px0, py0))
+    else:
+        # Studio/scene photo: mount cleanly in crisp white photo frame with 2px ink border
+        im = ImageOps.contain(im, (box_w - 20, box_h - 20), Image.Resampling.LANCZOS)
+        fw, fh = im.width + 16, im.height + 16
+        fx0, fy0 = cx - fw // 2, cy - fh // 2
+        sh = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
+        ImageDraw.Draw(sh).rounded_rectangle((fx0 + 4, fy0 + 8, fx0 + fw + 4, fy0 + fh + 8), radius=14, fill=(28, 27, 25, 45))
+        canvas.alpha_composite(sh.filter(ImageFilter.GaussianBlur(10)))
+        d = ImageDraw.Draw(canvas)
+        d.rounded_rectangle((fx0, fy0, fx0 + fw, fy0 + fh), radius=12, fill="#FFFFFF", outline=C_INK, width=2)
+        canvas.paste(im, (fx0 + 8, fy0 + 8))
+
+
+def _draw_centered(draw: ImageDraw.ImageDraw, text: str, cx: int, y: int, fnt: ImageFont.ImageFont, fill: str) -> int:
+    bb = draw.textbbox((0, 0), text, font=fnt)
+    draw.text((cx - (bb[2] - bb[0]) // 2, y), text, font=fnt, fill=fill)
+    return bb[3] - bb[1]
+
+
+def _draw_editorial_header(draw: ImageDraw.ImageDraw, kicker: str, headline: str, max_lines: int = 2) -> int:
+    """Draw V2-C1 double editorial top rule, orange mono kicker, and auto-sized serif headline."""
+    W = 1000
+    draw.line((56, 38, W - 56, 38), fill=C_INK, width=3)
+    draw.line((56, 46, W - 56, 46), fill=C_INK, width=1)
+    draw.text((56, 58), _ascii_clean(kicker)[:52].upper(), font=_load_font(FONT_MONO_BOLD, 21), fill=C_ORANGE)
+
+    clean_h = _ascii_clean(headline) or "Hardware Field Notes"
+    size = 66 if len(clean_h) <= 24 else (56 if len(clean_h) <= 40 else 46)
+    f_h = _load_font(FONT_SERIF_BOLD, size)
+    max_w = W - 112
+
+    # Auto-fit headline cleanly within max_lines
+    lines: list[str] = [clean_h]
+    while size >= 34:
+        f_h = _load_font(FONT_SERIF_BOLD, size)
+        est_chars = max(14, int(max_w / (size * 0.54)))
+        lines = textwrap.wrap(clean_h, width=est_chars)
+        if len(lines) <= max_lines and all(draw.textbbox((0, 0), ln, font=f_h)[2] <= max_w for ln in lines):
             break
-        draw.rounded_rectangle((cx, y, cx + pill_w, y + 44), radius=10, fill="#F8FAFC", outline="#D5DBE3", width=2)
-        draw.text((cx + 17, y + 9), label, fill="#1F2937", font=f_chip)
-        cx += pill_w + 12
+        size -= 3
+    lines = lines[:max_lines]
 
-    box_top, box_bot = 545, 805
-    # Left option box (Amazon US / Native)
-    draw.rounded_rectangle((88, box_top, 484, box_bot), radius=22, fill="#F3FAF8", outline="#0F766E", width=3)
-    draw.rectangle((116, box_top + 30, 132, box_top + 46), fill="#FFA41C")
-    draw.text((146, box_top + 24), _ascii_clean(left_box_title)[:22], fill="#111827", font=f_store)
-    ly = box_top + 74
-    for b_line in left_box_lines[:4]:
-        for wrapped in textwrap.wrap(_ascii_clean(b_line), width=26)[:2]:
-            if ly < box_bot - 28:
-                draw.text((116, ly), wrapped, fill="#1F2937", font=f_box_body)
-                ly += 33
+    y = 94
+    line_step = int(size * 1.18)
+    for ln in lines:
+        draw.text((56, y), ln, font=f_h, fill=C_INK)
+        y += line_step
 
-    # Right option box (Direct Import / Alternative)
-    draw.rounded_rectangle((516, box_top, W - 88, box_bot), radius=22, fill="#F9FAFB", outline="#E2E6EC", width=3)
-    draw.rectangle((544, box_top + 30, 560, box_top + 46), fill="#C93A16")
-    draw.text((574, box_top + 24), _ascii_clean(right_box_title)[:22], fill="#111827", font=f_store)
-    ry = box_top + 74
-    for b_line in right_box_lines[:4]:
-        for wrapped in textwrap.wrap(_ascii_clean(b_line), width=26)[:2]:
-            if ry < box_bot - 28:
-                draw.text((544, ry), wrapped, fill="#374151", font=f_box_body)
-                ry += 33
+    rule_y = max(188, y + 10)
+    draw.line((56, rule_y, W - 56, rule_y), fill=C_RULE, width=2)
+    return rule_y
 
-    ban_top = 830
-    draw.rounded_rectangle((88, ban_top, W - 88, ban_top + 76), radius=16, fill="#ECEEFB")
-    ban_clean = _ascii_clean(banner_text)[:48]
-    bx0, _, bx1, _ = draw.textbbox((0, 0), ban_clean, font=f_banner)
-    draw.text(((W - (bx1 - bx0)) // 2, ban_top + 22), ban_clean, fill="#3443B8", font=f_banner)
 
-    con_top = 936
-    draw.rounded_rectangle((88, con_top, W - 88, 1200), radius=18, fill="#FDF6EA", outline="#F2DEC0", width=2)
-    draw.text((118, con_top + 22), _ascii_clean(caveat_title)[:40], fill="#8A4B08", font=f_con_h)
-    cy = con_top + 66
-    for line in textwrap.wrap(_ascii_clean(caveat_body), width=52)[:4]:
-        draw.text((118, cy), line, fill="#374151", font=f_con)
-        cy += 37
-
-    vy = 1224
-    for line in textwrap.wrap(_ascii_clean(footer_note), width=56)[:2]:
-        draw.text((88, vy), line, fill="#1F2937", font=f_sub)
-        vy += 35
-
-    cta_txt = f"Compatibility Guide & Store Check  ->  {domain_label}"
-    cx0, _, cx1, _ = draw.textbbox((0, 0), cta_txt, font=f_cta)
-    draw.rounded_rectangle((88, 1322, W - 88, 1398), radius=16, fill="#111827")
-    draw.text(((W - (cx1 - cx0)) // 2, 1346), cta_txt, fill="#FFFFFF", font=f_cta)
-
-    draw.text(
-        (88, 1414),
+def _draw_editorial_footer(draw: ImageDraw.ImageDraw, domain_label: str) -> None:
+    W, H = 1000, 1500
+    y_top = 1384
+    draw.rectangle((0, y_top, W, H), fill=C_FOOTER_BG)
+    draw.line((56, y_top, W - 56, y_top), fill=C_RULE, width=2)
+    _draw_centered(
+        draw,
+        f"GEARCOMPARE HUB  |  {domain_label}",
+        W // 2,
+        y_top + 22,
+        _load_font(FONT_CANDIDATES_BOLD, 22),
+        C_MUTED,
+    )
+    _draw_centered(
+        draw,
         "#affiliate | As an Amazon Associate I earn from qualifying purchases.",
-        fill="#6B7280",
-        font=f_disc,
+        W // 2,
+        y_top + 58,
+        _load_font(FONT_CANDIDATES_REG, 20),
+        C_MUTED,
     )
 
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    img.save(out_path, format="PNG", optimize=True)
+
+def _format_spec_label(key: str) -> str:
+    label = key.replace("_", " ").strip().title()
+    return {
+        "Max Output": "Output",
+        "Ports": "Ports",
+        "Weight": "Weight",
+        "Size": "Size",
+        "Battery": "Battery",
+        "Connectivity": "Wireless",
+        "Polling Rate": "Polling",
+        "Switch": "Switches",
+        "Layout": "Layout",
+        "Sensor": "Sensor",
+        "Display": "Display",
+        "Protocol": "Protocol",
+        "Interface": "Interface",
+        "Speed": "Speed",
+    }.get(label, label[:14])
+
+
+def _short_val(val: object, limit: int = 22) -> str:
+    txt = _ascii_clean(str(val))
+    if len(txt) <= limit:
+        return txt
+    return textwrap.shorten(txt, width=limit, placeholder="...")
 
 
 def _fit(text: str, width: int, lines: int = 2) -> str:
     """Shorten copy to what a box can show, cutting on a word boundary instead of mid-sentence."""
-    return textwrap.shorten(_ascii_clean(text), width=width * lines - 2, placeholder="…")
-
-
-def render_pin_card(item: dict, out_path: Path, domain_label: str) -> None:
-    """Render a price-free problem/compatibility Pinterest PNG card for a standalone product."""
-    cat_name = CATEGORY_LABELS_EN.get(item["category"], item["category"])
-    specs_clean = [_ascii_clean(v) for v in (item.get("specs_en") or item.get("specs", {})).values() if len(_ascii_clean(v)) >= 3]
-    slug = product_slug(item["id"])
-    thumb = Path(__file__).resolve().parent.parent / "data" / "product_images" / f"{slug}.webp"
-    _render_card_canvas(
-        badge_left=f"{cat_name} · {item['brand']}",
-        badge_right="BUYING CHECKLIST",
-        headline=item["en"]["title"],
-        subtitle=item["en"]["summary"],
-        chips=specs_clean[:3],
-        left_box_title="AMAZON US CHECK",
-        left_box_lines=[
-            "• Verify Ships from US",
-            "• Easy fit/spec return",
-            "• Check US plug variant",
-        ],
-        right_box_title="DIRECT IMPORT CHECK",
-        right_box_lines=[
-            "• 7-14d transit lead time",
-            "• Check import fees at",
-            "  checkout (post de minimis)",
-        ],
-        banner_text="COMPARE LIVE CHECKOUT TOTALS & SPECS",
-        caveat_title="REAL-WORLD CAVEAT BEFORE BUYING",
-        caveat_body=item["en"]["cons"][0],
-        footer_note=item["en"]["verdict"],
-        domain_label=domain_label,
-        out_path=out_path,
-        thumb_path=thumb if thumb.exists() else None,
-    )
+    return textwrap.shorten(_ascii_clean(text), width=width * lines - 2, placeholder="...")
 
 
 def _pin_name(pid: str, item: dict, limit: int = 22) -> str:
     """Battle display name trimmed to the pin box title width on a word boundary."""
     name = re.sub(r"\s*\([^)]*\)", "", vs_name(pid, item)).strip()
+    # Deduplicate accidental repeated leading brand token (e.g., "INIU INIU 100W" -> "INIU 100W")
+    parts = name.split()
+    if len(parts) >= 2 and parts[0].lower() == parts[1].lower():
+        name = " ".join(parts[1:])
     while len(name) > limit and " " in name:
         name = name.rsplit(" ", 1)[0]
     return name[:limit]
@@ -275,6 +325,290 @@ def vs_pin_copy(pair: dict, items_by_id: dict[str, dict]) -> dict:
         "caveat_body": _fit(pair["en"]["cond_a"], 52, 4),
         "footer_note": f"Or pick {_pin_name(pair['b'], b)} if {_fit(pair['en']['cond_b'], 46, 2)}",
     }
+
+
+def render_vs_pin_card(pair: dict, items_by_id: dict[str, dict], out_path: Path, domain_label: str) -> None:
+    """Render V2-C1 Field Notes Review 1:1 VS card with 2 real product photos, Price Tier & spec matrix."""
+    W = 1000
+    a, b = items_by_id[pair["a"]], items_by_id[pair["b"]]
+    name_a = _pin_name(pair["a"], a, limit=20)
+    name_b = _pin_name(pair["b"], b, limit=20)
+    cat_name = CATEGORY_LABELS_EN.get(a["category"], a["category"])
+    tier_a, rank_a = _price_tier(a)
+    tier_b, rank_b = _price_tier(b)
+
+    im = _paper_canvas()
+    draw = ImageDraw.Draw(im)
+    rule_y = _draw_editorial_header(
+        draw,
+        kicker=f"FIELD NOTES  |  {cat_name} HEAD-TO-HEAD",
+        headline=f"{vs_name(pair['a'], a)} vs {vs_name(pair['b'], b)}",
+        max_lines=2,
+    )
+
+    # Hero Split: 2 real product photos + vertical rule + orange circular VS stamp
+    hero_top = rule_y + 18
+    hero_bot = hero_top + 356
+    draw.line((W // 2, hero_top, W // 2, hero_bot), fill=C_RULE, width=2)
+
+    for cx, item, label, tier_sym, idx_num in [
+        (268, a, name_a, tier_a, "1"),
+        (732, b, name_b, tier_b, "2"),
+    ]:
+        _place_product_photo(im, _product_image_path(item["id"]), cx, hero_top + 135, 345, 245)
+        draw = ImageDraw.Draw(im)
+        _draw_centered(draw, label, cx, hero_bot - 82, _load_font(FONT_CANDIDATES_BOLD, 30), C_INK)
+        _draw_centered(
+            draw,
+            f"#{idx_num}  TIER {tier_sym}  |  {_ascii_clean(item['brand']).upper()[:14]}",
+            cx,
+            hero_bot - 40,
+            _load_font(FONT_MONO_BOLD, 19),
+            C_ORANGE,
+        )
+
+    vx, vy, vr = W // 2, hero_top + 138, 42
+    draw.ellipse((vx - vr, vy - vr, vx + vr, vy + vr), fill=C_BG, outline=C_ORANGE, width=4)
+    _draw_centered(draw, "VS", vx, vy - 20, _load_font(FONT_SERIF_BOLD, 34), C_ORANGE)
+
+    # Editorial 6-row Spec Matrix (Row 1 = Price Tier $..$$$$, Rows 2..5 = aligned specs, Row 6 = 1 Flaw)
+    specs_a = a.get("specs_en") or a.get("specs") or {}
+    specs_b = b.get("specs_en") or b.get("specs") or {}
+    shared_keys = [k for k in specs_a if k in specs_b]
+    only_a = [(k, specs_a[k]) for k in specs_a if k not in shared_keys]
+    only_b = [(k, specs_b[k]) for k in specs_b if k not in shared_keys]
+
+    rows: list[tuple[str, str, str, str]] = [
+        ("Price Tier", tier_a, tier_b, "A" if rank_a < rank_b else ("B" if rank_b < rank_a else "T"))
+    ]
+    for k in shared_keys[:4]:
+        rows.append((_format_spec_label(k), _short_val(specs_a[k], 25), _short_val(specs_b[k], 25), "T"))
+    # Pair remaining non-shared specs cleanly side-by-side so neither column is blank
+    for idx_extra in range(min(4 - len(shared_keys[:4]), max(len(only_a), len(only_b)))):
+        ka, va = only_a[idx_extra] if idx_extra < len(only_a) else ("", "")
+        kb, vb = only_b[idx_extra] if idx_extra < len(only_b) else ("", "")
+        lbl = _format_spec_label(ka or kb)
+        val_a = _short_val(va, 25) if va else "-"
+        val_b = _short_val(f"{_format_spec_label(kb)}: {vb}" if (kb and ka and kb != ka) else vb, 25) if vb else "-"
+        rows.append((lbl, val_a, val_b, "T"))
+    rows.append(("Key Pro", _short_val(a["en"]["pros"][0], 26), _short_val(b["en"]["pros"][0], 26), "T"))
+    rows.append(("1 Flaw", _short_val(a["en"]["cons"][0], 26), _short_val(b["en"]["cons"][0], 26), "T"))
+    rows = rows[:6]
+
+    y = hero_bot + 16
+    draw.line((56, y, W - 56, y), fill=C_INK, width=2)
+    draw.text((64, y + 10), "SPEC", font=_load_font(FONT_MONO_BOLD, 20), fill=C_SUB)
+    draw.text((264, y + 10), name_a.upper()[:18], font=_load_font(FONT_MONO_BOLD, 20), fill=C_INK)
+    draw.text((624, y + 10), name_b.upper()[:18], font=_load_font(FONT_MONO_BOLD, 20), fill=C_INK)
+    y += 42
+
+    row_h = min(76, max(62, (1120 - y) // max(1, len(rows))))
+    f_metric = _load_font(FONT_CANDIDATES_BOLD, 24)
+    f_val_b = _load_font(FONT_MONO_BOLD, 24)
+    f_val_r = _load_font(FONT_CANDIDATES_REG, 24)
+
+    for idx, (metric, va, vb, win) in enumerate(rows):
+        draw.line((56, y, W - 56, y), fill=C_RULE, width=1)
+        draw.text((64, y + 16), metric, font=f_metric, fill=C_MUTED)
+        is_tier = idx == 0
+        fa = _load_font(FONT_MONO_BOLD, 28) if is_tier else (f_val_b if win == "A" else f_val_r)
+        fb = _load_font(FONT_MONO_BOLD, 28) if is_tier else (f_val_b if win == "B" else f_val_r)
+        draw.text((264, y + 15), va, font=fa, fill=C_ORANGE if (is_tier and win == "A") else C_INK)
+        draw.text((624, y + 15), vb, font=fb, fill=C_ORANGE if (is_tier and win == "B") else C_INK)
+        if win == "A":
+            w_a = max(120, draw.textbbox((0, 0), va, font=fa)[2])
+            draw.rectangle((264, y + row_h - 14, min(580, 264 + w_a), y + row_h - 8), fill=C_ORANGE)
+        elif win == "B":
+            w_b = max(120, draw.textbbox((0, 0), vb, font=fb)[2])
+            draw.rectangle((624, y + row_h - 14, min(940, 624 + w_b), y + row_h - 8), fill=C_ORANGE)
+        y += row_h
+
+    # Bottom 2-col green-bordered PICK A IF / PICK B IF boxes
+    box_top = 1144
+    draw.line((56, box_top - 14, W - 56, box_top - 14), fill=C_INK, width=2)
+    f_pick_h = _load_font(FONT_MONO_BOLD, 20)
+    f_pick_b = _load_font(FONT_CANDIDATES_BOLD, 23)
+    for bx0, title, cond in [
+        (56, f"PICK {name_a.upper()[:16]} IF...", pair["en"]["cond_a"]),
+        (516, f"PICK {name_b.upper()[:16]} IF...", pair["en"]["cond_b"]),
+    ]:
+        draw.rounded_rectangle((bx0, box_top, bx0 + 428, 1362), radius=14, fill=C_CARD_BG, outline=C_GREEN, width=3)
+        draw.text((bx0 + 22, box_top + 18), title, font=f_pick_h, fill=C_GREEN)
+        ly = box_top + 56
+        for ln in textwrap.wrap(_ascii_clean(cond), width=31)[:4]:
+            draw.text((bx0 + 22, ly), ln, font=f_pick_b, fill=C_INK)
+            ly += 34
+
+    _draw_editorial_footer(draw, domain_label)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    im.convert("RGB").save(out_path, format="PNG", optimize=True)
+
+
+def render_pin_card(item: dict, out_path: Path, domain_label: str) -> None:
+    """Render V2-C1 Field Notes Review standalone product checklist card with real product photo & Price Tier."""
+    W = 1000
+    cat_name = CATEGORY_LABELS_EN.get(item["category"], item["category"])
+    tier_sym, _ = _price_tier(item)
+
+    im = _paper_canvas()
+    draw = ImageDraw.Draw(im)
+    rule_y = _draw_editorial_header(
+        draw,
+        kicker=f"FIELD NOTES  |  {cat_name}  |  {item['brand']}",
+        headline=item["en"]["title"],
+        max_lines=2,
+    )
+
+    # Hero: Large product photo on left (x=56..490) + Structured Spec Ledger on right (x=520..944)
+    hero_top = rule_y + 20
+    hero_bot = hero_top + 430
+    _place_product_photo(im, _product_image_path(item["id"]), 268, hero_top + 205, 410, 380)
+    draw = ImageDraw.Draw(im)
+    draw.line((500, hero_top + 10, 500, hero_bot - 10), fill=C_RULE, width=2)
+
+    rx = 524
+    draw.text((rx, hero_top + 8), "SPEC LEDGER", font=_load_font(FONT_MONO_BOLD, 21), fill=C_ORANGE)
+    specs_dict = item.get("specs_en") or item.get("specs") or {}
+    spec_rows = [("Price Tier", tier_sym)] + [(_format_spec_label(k), _short_val(v, 22)) for k, v in list(specs_dict.items())[:4]]
+    sy = hero_top + 46
+    for idx, (k, v) in enumerate(spec_rows):
+        draw.line((rx, sy, W - 56, sy), fill=C_RULE, width=1)
+        draw.text((rx, sy + 12), k.upper(), font=_load_font(FONT_MONO_BOLD, 18), fill=C_SUB)
+        val_f = _load_font(FONT_MONO_BOLD, 28) if idx == 0 else _load_font(FONT_CANDIDATES_BOLD, 24)
+        draw.text((rx, sy + 36), v, font=val_f, fill=C_ORANGE if idx == 0 else C_INK)
+        if idx == 0:
+            w_t = max(72, draw.textbbox((0, 0), v, font=val_f)[2])
+            draw.rectangle((rx, sy + 70, rx + w_t, sy + 75), fill=C_ORANGE)
+        sy += 76
+
+    # Middle: Key Strength (Green left bar) + THE 1 FLAW (Orange box)
+    y = hero_bot + 16
+    draw.line((56, y, W - 56, y), fill=C_INK, width=2)
+    y += 18
+
+    # Key strength
+    draw.rounded_rectangle((56, y, W - 56, y + 134), radius=14, fill=C_CARD_BG, outline=C_RULE, width=2)
+    draw.rectangle((56, y, 68, y + 134), fill=C_GREEN)
+    draw.text((88, y + 16), "WHY IT STANDS OUT", font=_load_font(FONT_MONO_BOLD, 20), fill=C_GREEN)
+    py = y + 48
+    for ln in textwrap.wrap(_ascii_clean(item["en"]["pros"][0]), width=56)[:2]:
+        draw.text((88, py), ln, font=_load_font(FONT_CANDIDATES_BOLD, 25), fill=C_INK)
+        py += 36
+
+    y += 152
+    # THE 1 FLAW
+    draw.rounded_rectangle((56, y, W - 56, y + 156), radius=14, fill="#FDF3EC", outline=C_ORANGE, width=3)
+    draw.text((84, y + 16), "THE 1 FLAW BEFORE YOU BUY", font=_load_font(FONT_MONO_BOLD, 21), fill=C_ORANGE)
+    cy = y + 52
+    for ln in textwrap.wrap(_ascii_clean(item["en"]["cons"][0]), width=56)[:3]:
+        draw.text((84, cy), ln, font=_load_font(FONT_CANDIDATES_BOLD, 25), fill=C_INK)
+        cy += 34
+
+    # Bottom 2-col Amazon US vs Direct Import Checklist
+    y = 1094
+    draw.line((56, y - 16, W - 56, y - 16), fill=C_INK, width=2)
+    for bx0, accent, title, bullets in [
+        (
+            56,
+            C_GREEN,
+            "AMAZON US CHECK",
+            ["+ Verify 'Ships from US'", "+ Easy 30-day return", "+ Confirm US plug / layout"],
+        ),
+        (
+            516,
+            C_ORANGE,
+            "DIRECT IMPORT CHECK",
+            ["+ 7-14d transit lead time", "+ Check import fees at checkout", "+ Compare live store total"],
+        ),
+    ]:
+        draw.rounded_rectangle((bx0, y, bx0 + 428, 1360), radius=14, fill=C_CARD_BG, outline=accent, width=3)
+        draw.text((bx0 + 22, y + 18), title, font=_load_font(FONT_MONO_BOLD, 21), fill=accent)
+        by = y + 60
+        for b in bullets:
+            draw.text((bx0 + 22, by), b, font=_load_font(FONT_CANDIDATES_BOLD, 23), fill=C_INK)
+            by += 44
+        draw.text((bx0 + 22, 1320), "Check live price on Hub ->", font=_load_font(FONT_MONO_BOLD, 18), fill=C_SUB)
+
+    _draw_editorial_footer(draw, domain_label)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    im.convert("RGB").save(out_path, format="PNG", optimize=True)
+
+
+def render_guide_or_tool_pin(
+    *,
+    kicker: str,
+    headline: str,
+    featured_items: list[dict],
+    table_title: str,
+    table_rows: list[tuple[str, str]],
+    caveat_title: str,
+    caveat_body: str,
+    verdict_note: str,
+    domain_label: str,
+    out_path: Path,
+) -> None:
+    """Render V2-C1 Field Notes Review guide/tool card showcasing 2-3 real product photos + structured rules."""
+    W = 1000
+    im = _paper_canvas()
+    draw = ImageDraw.Draw(im)
+    rule_y = _draw_editorial_header(draw, kicker=kicker, headline=headline, max_lines=2)
+
+    # Real Product Showcase Strip (2 or 3 real photos side-by-side with Price Tier captions)
+    picks = featured_items[:3]
+    strip_top = rule_y + 18
+    strip_bot = strip_top + 332
+    if picks:
+        col_w = (W - 112) // len(picks)
+        for idx, it in enumerate(picks):
+            cx = 56 + col_w * idx + col_w // 2
+            if idx > 0:
+                draw.line((56 + col_w * idx, strip_top + 10, 56 + col_w * idx, strip_bot - 10), fill=C_RULE, width=2)
+            photo_box = 230 if len(picks) == 3 else 310
+            _place_product_photo(im, _product_image_path(it["id"]), cx, strip_top + 124, photo_box, 210)
+            draw = ImageDraw.Draw(im)
+            short_n = _pin_name(it["id"], it, limit=18 if len(picks) == 3 else 22)
+            tier_sym, _ = _price_tier(it)
+            _draw_centered(draw, short_n, cx, strip_bot - 76, _load_font(FONT_CANDIDATES_BOLD, 24), C_INK)
+            _draw_centered(
+                draw,
+                f"TIER {tier_sym}  |  {_ascii_clean(it['brand']).upper()[:10]}",
+                cx,
+                strip_bot - 40,
+                _load_font(FONT_MONO_BOLD, 18),
+                C_ORANGE,
+            )
+
+    # Editorial Decision / Matrix Table
+    y = strip_bot + 16
+    draw.line((56, y, W - 56, y), fill=C_INK, width=2)
+    draw.text((64, y + 12), _ascii_clean(table_title)[:44].upper(), font=_load_font(FONT_MONO_BOLD, 21), fill=C_ORANGE)
+    y += 48
+    for idx, (col_l, col_r) in enumerate(table_rows[:4]):
+        draw.line((56, y, W - 56, y), fill=C_RULE, width=1)
+        draw.text((64, y + 16), f"0{idx + 1}", font=_load_font(FONT_MONO_BOLD, 22), fill=C_ORANGE)
+        draw.text((112, y + 16), _short_val(col_l, 22), font=_load_font(FONT_CANDIDATES_BOLD, 23), fill=C_INK)
+        draw.text((396, y + 16), _short_val(col_r, 44), font=_load_font(FONT_CANDIDATES_REG, 22), fill=C_MUTED)
+        y += 74
+
+    # Orange Caveat Box + Green Verdict Strip
+    cav_top = max(y + 18, 996)
+    draw.rounded_rectangle((56, cav_top, W - 56, 1208), radius=14, fill="#FDF3EC", outline=C_ORANGE, width=3)
+    draw.text((84, cav_top + 18), _ascii_clean(caveat_title)[:44].upper(), font=_load_font(FONT_MONO_BOLD, 20), fill=C_ORANGE)
+    cy = cav_top + 54
+    for ln in textwrap.wrap(_ascii_clean(caveat_body), width=56)[:4]:
+        draw.text((84, cy), ln, font=_load_font(FONT_CANDIDATES_BOLD, 24), fill=C_INK)
+        cy += 34
+
+    draw.rounded_rectangle((56, 1232, W - 56, 1360), radius=14, fill=C_CARD_BG, outline=C_GREEN, width=3)
+    draw.text((84, 1248), "HOW TO USE THIS GUIDE", font=_load_font(FONT_MONO_BOLD, 20), fill=C_GREEN)
+    vy = 1282
+    for ln in textwrap.wrap(_ascii_clean(verdict_note), width=58)[:2]:
+        draw.text((84, vy), ln, font=_load_font(FONT_CANDIDATES_BOLD, 23), fill=C_INK)
+        vy += 32
+
+    _draw_editorial_footer(draw, domain_label)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    im.convert("RGB").save(out_path, format="PNG", optimize=True)
 
 
 def _esc(val: object) -> str:
@@ -353,7 +687,7 @@ def ko_feed_entries(approved_items: list[dict], cfg: dict, max_products: int = 2
 
 
 def build_pinterest_and_rss_feeds(approved_items: list[dict], cfg: dict, dist_dir: Path, max_pins: int = 52) -> dict:
-    """Render 1000x1500 price-free PNG cards and generate the 1:1 URL Pinterest RSS + the Korean RSS feed."""
+    """Render 1000x1500 V2-C1 Field Notes PNG cards and generate the 1:1 URL Pinterest RSS + Korean RSS feed."""
     base_url = cfg["site"]["base_url"].rstrip("/")
     domain_label = re.sub(r"^https?://", "", base_url)
     pins_dir = dist_dir / "pins"
@@ -366,65 +700,70 @@ def build_pinterest_and_rss_feeds(approved_items: list[dict], cfg: dict, dist_di
     en_rss_items: list[str] = []
     plan = pin_plan(approved_items, cfg, max_pins=max_pins)
 
+    def _pick_items(ids: list[str]) -> list[dict]:
+        found = [items_by_id[i] for i in ids if i in items_by_id]
+        return found if found else approved_items[:3]
+
     for entry in plan:
         png = pins_dir / entry["png"]
         if entry["key"] == "macbook-dock-checker":
-            _render_card_canvas(
-                badge_left="MACBOOK SETUP TOOL",
-                badge_right="COMPATIBILITY FIX",
-                headline="M1 / M2 / M3 / M4 MacBook Dual Monitor Dock Checker",
-                subtitle="Avoid dual-HDMI MST hubs that mirror screens on macOS. Match your exact Mac chip & lid mode.",
-                chips=["Base M1/M2: DisplayLink", "M3 Closed: Native TB4", "M4 & Pro/Max: Native TB4"],
-                left_box_title="NATIVE TB4 DOCKS",
-                left_box_lines=["• Zero software drivers", "• Full Netflix HDCP", "• M3 Clamshell / M4 / Pro"],
-                right_box_title="DISPLAYLINK DOCKS",
-                right_box_lines=["• Unlocks Dual 4K@60Hz", "  on Base M1/M2 Macs", "• Note HDCP DRM caveat"],
-                banner_text="STOP BUYING WINDOWS-ONLY MST SPLITTERS",
+            render_guide_or_tool_pin(
+                kicker="FIELD NOTES  |  M1 / M2 / M3 / M4 TOOL",
+                headline="MacBook Dual-Monitor Dock Checker",
+                featured_items=_pick_items(["caldigit-ts4-thunderbolt4-dock", "ugreen-revodok-pro-209-dock", "anker-575-usbc-dock-13in1"]),
+                table_title="CHIP-BY-CHIP COMPATIBILITY RULE",
+                table_rows=[
+                    ("Base M1 / M2", "Needs DisplayLink dock for 2 external displays"),
+                    ("Base M3", "Native TB4 dual only in Clamshell (lid closed)"),
+                    ("M4 / Pro / Max", "Native Thunderbolt 4 dual monitors open or closed"),
+                    ("MST Splitters", "macOS mirrors both HDMI screens — avoid MST"),
+                ],
                 caveat_title="WHY GENERIC DUAL-HDMI HUBS FAIL ON MAC",
-                caveat_body="macOS blocks DisplayPort MST multi-monitor splitting—both HDMI ports show the exact same mirrored screen unless matched to DisplayLink or native TB4.",
-                footer_note="Select your MacBook chip, lid state & streaming needs on the interactive checker.",
+                caveat_body="macOS blocks DisplayPort MST splitting. Both HDMI ports mirror the exact same screen unless matched to DisplayLink or native Thunderbolt 4.",
+                verdict_note="Select your exact MacBook chip, lid mode and Netflix HDCP needs on the free interactive checker.",
                 domain_label=domain_label,
                 out_path=png,
             )
         elif entry["key"] == "ali-promo-calculator":
-            _render_card_canvas(
-                badge_left="ALIEXPRESS CHECKOUT TOOL",
-                badge_right="PROMO CALCULATOR",
-                headline="AliExpress Promo Code & Customs Calculator",
-                subtitle="Stack coins, the store coupon and the promo-code tier in the right order, then check the import line before you pay.",
-                chips=["Coins first", "Then store coupon", "Then code tier"],
-                left_box_title="STACKING ORDER",
-                left_box_lines=["1. Coin discount", "2. Seller store coupon", "3. Promo-code tier"],
-                right_box_title="IMPORT CHECK",
-                right_box_lines=["• US warehouse: no entry", "• Cross-border: duties", "  apply at any value"],
-                banner_text="KNOW YOUR CHECKOUT TOTAL FIRST",
-                caveat_title="WHY THE ORDER MATTERS",
-                caveat_body="Promo-code tiers are judged on the subtotal after coins and store coupons, so a coupon can drop your cart just below the tier you were counting on.",
-                footer_note="Free interactive calculator with vetted model presets on our hub.",
+            render_guide_or_tool_pin(
+                kicker="FIELD NOTES  |  CHECKOUT & CUSTOMS TOOL",
+                headline="AliExpress Promo Code & Import Duty Calculator",
+                featured_items=_pick_items(["aula-f75-wireless-keyboard", "cuktech-20-powerbank-25000-210w", "8bitdo-ultimate-2c-wireless"]),
+                table_title="EXACT DISCOUNT STACKING ORDER",
+                table_rows=[
+                    ("Step 1: Coins", "Applied first from product coin percentage"),
+                    ("Step 2: Store Coupon", "Seller coupon reduces cart subtotal next"),
+                    ("Step 3: Code Tier", "Promo code checks subtotal AFTER step 1 & 2"),
+                    ("Step 4: Import Line", "Check customs & live Amazon US checkout total"),
+                ],
+                caveat_title="WHY STACKING ORDER BREAKS PROMO CODES",
+                caveat_body="Promo-code thresholds are judged after coins and seller coupons, so a store coupon can drop your cart just below the tier you planned for.",
+                verdict_note="Test real stacking math with vetted gear presets before checkout on GearCompare Hub.",
                 domain_label=domain_label,
                 out_path=png,
             )
         elif entry["kind"] == "guide":
             g = guides_by_slug[entry["key"]]
-            _render_card_canvas(
-                badge_left=g["pillar"],
-                badge_right="BUYING GUIDE",
+            m_rows: list[tuple[str, str]] = []
+            for r in (g.get("matrix_rows") or [])[:4]:
+                if isinstance(r, (list, tuple)) and len(r) >= 2:
+                    m_rows.append((str(r[0]), " | ".join(str(c) for c in r[1:3])))
+            if not m_rows:
+                m_rows = [(h, "Verified in full compatibility matrix") for h in g.get("matrix_headers", [])[:4]]
+            render_guide_or_tool_pin(
+                kicker=f"FIELD NOTES  |  {g['pillar']} GUIDE",
                 headline=g["title"],
-                subtitle=g["summary"],
-                chips=g["matrix_headers"][:3],
-                left_box_title="WHAT WE TEST FOR",
-                left_box_lines=["• Protocol & OS limits", "• Thermal & port drops", "• Seller/warranty risks"],
-                right_box_title="WHO SHOULD SKIP",
-                right_box_lines=["• Explicit exclusion list", "• Avoid wrong-port traps", "• Live US vs Direct check"],
-                banner_text=g["pin_headline"],
-                caveat_title="KEY EXCLUSION BEFORE YOU BUY",
+                featured_items=_pick_items(g.get("product_ids", [])),
+                table_title="KEY COMPATIBILITY & SPEC CHECKS",
+                table_rows=m_rows,
+                caveat_title="WHO SHOULD SKIP / KEY EXCLUSION",
                 caveat_body=g["exclusions"][0],
-                footer_note="Read the full compatibility matrix and vetted hardware options on our hub.",
+                verdict_note=f"{g['pin_headline']} — read the full matrix & live store checks on our hub.",
                 domain_label=domain_label,
                 out_path=png,
             )
         elif entry["kind"] == "vs":
-            _render_card_canvas(**vs_pin_copy(pairs_by_slug[entry["key"]], items_by_id), domain_label=domain_label, out_path=png)
+            render_vs_pin_card(pairs_by_slug[entry["key"]], items_by_id, png, domain_label)
         else:
             render_pin_card(items_by_id[entry["key"]], png, domain_label)
 
@@ -458,8 +797,6 @@ def build_pinterest_and_rss_feeds(approved_items: list[dict], cfg: dict, dist_di
     (dist_dir / "en" / "pinterest-feed.xml").write_text(pinterest_xml, encoding="utf-8")
 
     # Korean RSS feed (/ko/feed.xml) — strict Naver Search Advisor RSS 2.0 format:
-    # <channel><link> matches the registered host root, canonical item URLs without query params,
-    # no atom namespace, and staggered +0900 KST pubDates.
     kst = timezone(timedelta(hours=9))
     now_kst = datetime.now(kst)
     origin_match = re.match(r"^(https?://[^/]+)", base_url)
