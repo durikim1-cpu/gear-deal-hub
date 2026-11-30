@@ -315,7 +315,7 @@ def pin_plan(approved_items: list[dict], cfg: dict, max_pins: int = 52) -> list[
     plan = plan[:max_pins]
     for item in _ranked_products(approved_items)[: max(0, max_pins - len(plan))]:
         slug = product_slug(item["id"])
-        plan.append({"kind": "product", "key": item["id"], "png": f"{slug}.png", "path": f"/en/p/{slug}/",
+        plan.append({"kind": "product", "key": item["id"], "png": f"p-{slug}.png", "path": f"/en/p/{slug}/",
                      "title": f"{item['en']['title']} — Compatibility & Real-World Caveats",
                      "desc": f"{item['en']['summary']} Caveat before buying: {item['en']['cons'][0]}"})
     for entry in plan:
