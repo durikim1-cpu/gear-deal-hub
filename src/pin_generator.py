@@ -195,39 +195,93 @@ def _place_product_photo(canvas: Image.Image, img_path: Path | None, cx: int, cy
         canvas.paste(im, (fx0 + 8, fy0 + 8))
 
 
-def _draw_centered(draw: ImageDraw.ImageDraw, text: str, cx: int, y: int, fnt: ImageFont.ImageFont, fill: str) -> int:
+def _text_w(draw: ImageDraw.ImageDraw, text: str, fnt: ImageFont.ImageFont) -> int:
     bb = draw.textbbox((0, 0), text, font=fnt)
-    draw.text((cx - (bb[2] - bb[0]) // 2, y), text, font=fnt, fill=fill)
+    return bb[2] - bb[0]
+
+
+def _fit_line_px(draw: ImageDraw.ImageDraw, text: str, fnt: ImageFont.ImageFont, max_w: int) -> str:
+    """Truncate a single line on a word boundary (or char boundary) so its pixel width never exceeds max_w."""
+    s = _ascii_clean(text)
+    if not s or _text_w(draw, s, fnt) <= max_w:
+        return s
+    ell = "..."
+    words = s.split()
+    while len(words) > 1:
+        cand = " ".join(words[:-1]).rstrip(",;:-/") + ell
+        if _text_w(draw, cand, fnt) <= max_w:
+            return cand
+        words.pop()
+    # Single very long token fallback
+    cur = s
+    while len(cur) > 1 and _text_w(draw, cur + ell, fnt) > max_w:
+        cur = cur[:-1]
+    return cur.rstrip() + ell
+
+
+def _wrap_px(draw: ImageDraw.ImageDraw, text: str, fnt: ImageFont.ImageFont, max_w: int, max_lines: int) -> list[str]:
+    """Word-wrap text strictly by measured pixel width, clamping to max_lines with clean ellipsis."""
+    words = _ascii_clean(text).split()
+    if not words:
+        return []
+    lines: list[str] = []
+    cur = ""
+    for i, w in enumerate(words):
+        cand = f"{cur} {w}".strip()
+        if _text_w(draw, cand, fnt) <= max_w:
+            cur = cand
+        else:
+            if cur:
+                lines.append(cur)
+                if len(lines) == max_lines:
+                    # Fit remaining words into last line with ellipsis
+                    lines[-1] = _fit_line_px(draw, lines[-1] + " " + " ".join(words[i:]), fnt, max_w)
+                    return lines
+                cur = _fit_line_px(draw, w, fnt, max_w) if _text_w(draw, w, fnt) > max_w else w
+            else:
+                lines.append(_fit_line_px(draw, w, fnt, max_w))
+                if len(lines) == max_lines:
+                    return lines
+                cur = ""
+    if cur:
+        lines.append(_fit_line_px(draw, cur, fnt, max_w))
+    return lines[:max_lines]
+
+
+def _draw_centered(draw: ImageDraw.ImageDraw, text: str, cx: int, y: int, fnt: ImageFont.ImageFont, fill: str, max_w: int = 0) -> int:
+    txt = _fit_line_px(draw, text, fnt, max_w) if max_w > 0 else text
+    bb = draw.textbbox((0, 0), txt, font=fnt)
+    draw.text((cx - (bb[2] - bb[0]) // 2, y), txt, font=fnt, fill=fill)
     return bb[3] - bb[1]
 
 
 def _draw_editorial_header(draw: ImageDraw.ImageDraw, kicker: str, headline: str, max_lines: int = 2) -> int:
-    """Draw V2-C1 double editorial top rule, orange mono kicker, and auto-sized serif headline."""
+    """Draw V2-C1 double editorial top rule, orange mono kicker, and pixel-exact serif headline."""
     W = 1000
+    max_w = W - 112
     draw.line((56, 38, W - 56, 38), fill=C_INK, width=3)
     draw.line((56, 46, W - 56, 46), fill=C_INK, width=1)
-    draw.text((56, 58), _ascii_clean(kicker)[:52].upper(), font=_load_font(FONT_MONO_BOLD, 21), fill=C_ORANGE)
+    f_kicker = _load_font(FONT_MONO_BOLD, 21)
+    draw.text((56, 58), _fit_line_px(draw, kicker.upper(), f_kicker, max_w), font=f_kicker, fill=C_ORANGE)
 
     clean_h = _ascii_clean(headline) or "Hardware Field Notes"
-    size = 66 if len(clean_h) <= 24 else (56 if len(clean_h) <= 40 else 46)
+    size = 64 if len(clean_h) <= 24 else (54 if len(clean_h) <= 42 else 44)
     f_h = _load_font(FONT_SERIF_BOLD, size)
-    max_w = W - 112
-
-    # Auto-fit headline cleanly within max_lines
     lines: list[str] = [clean_h]
-    while size >= 34:
+    while size >= 32:
         f_h = _load_font(FONT_SERIF_BOLD, size)
-        est_chars = max(14, int(max_w / (size * 0.54)))
-        lines = textwrap.wrap(clean_h, width=est_chars)
-        if len(lines) <= max_lines and all(draw.textbbox((0, 0), ln, font=f_h)[2] <= max_w for ln in lines):
+        wrapped = _wrap_px(draw, clean_h, f_h, max_w, max_lines + 1)
+        if len(wrapped) <= max_lines and all(_text_w(draw, ln, f_h) <= max_w for ln in wrapped):
+            lines = wrapped
             break
         size -= 3
-    lines = lines[:max_lines]
+    else:
+        lines = _wrap_px(draw, clean_h, f_h, max_w, max_lines)
 
     y = 94
     line_step = int(size * 1.18)
     for ln in lines:
-        draw.text((56, y), ln, font=f_h, fill=C_INK)
+        draw.text((56, y), _fit_line_px(draw, ln, f_h, max_w), font=f_h, fill=C_INK)
         y += line_step
 
     rule_y = max(188, y + 10)
@@ -357,7 +411,7 @@ def render_vs_pin_card(pair: dict, items_by_id: dict[str, dict], out_path: Path,
     ]:
         _place_product_photo(im, _product_image_path(item["id"]), cx, hero_top + 135, 345, 245)
         draw = ImageDraw.Draw(im)
-        _draw_centered(draw, label, cx, hero_bot - 82, _load_font(FONT_CANDIDATES_BOLD, 30), C_INK)
+        _draw_centered(draw, label, cx, hero_bot - 82, _load_font(FONT_CANDIDATES_BOLD, 30), C_INK, max_w=404)
         _draw_centered(
             draw,
             f"#{idx_num}  TIER {tier_sym}  |  {_ascii_clean(item['brand']).upper()[:14]}",
@@ -365,6 +419,7 @@ def render_vs_pin_card(pair: dict, items_by_id: dict[str, dict], out_path: Path,
             hero_bot - 40,
             _load_font(FONT_MONO_BOLD, 19),
             C_ORANGE,
+            max_w=404,
         )
 
     vx, vy, vr = W // 2, hero_top + 138, 42
@@ -409,17 +464,19 @@ def render_vs_pin_card(pair: dict, items_by_id: dict[str, dict], out_path: Path,
 
     for idx, (metric, va, vb, win) in enumerate(rows):
         draw.line((56, y, W - 56, y), fill=C_RULE, width=1)
-        draw.text((64, y + 16), metric, font=f_metric, fill=C_MUTED)
+        draw.text((64, y + 16), _fit_line_px(draw, metric, f_metric, 188), font=f_metric, fill=C_MUTED)
         is_tier = idx == 0
         fa = _load_font(FONT_MONO_BOLD, 28) if is_tier else (f_val_b if win == "A" else f_val_r)
         fb = _load_font(FONT_MONO_BOLD, 28) if is_tier else (f_val_b if win == "B" else f_val_r)
-        draw.text((264, y + 15), va, font=fa, fill=C_ORANGE if (is_tier and win == "A") else C_INK)
-        draw.text((624, y + 15), vb, font=fb, fill=C_ORANGE if (is_tier and win == "B") else C_INK)
+        va_fit = _fit_line_px(draw, va, fa, 340)
+        vb_fit = _fit_line_px(draw, vb, fb, 316)
+        draw.text((264, y + 15), va_fit, font=fa, fill=C_ORANGE if (is_tier and win == "A") else C_INK)
+        draw.text((624, y + 15), vb_fit, font=fb, fill=C_ORANGE if (is_tier and win == "B") else C_INK)
         if win == "A":
-            w_a = max(120, draw.textbbox((0, 0), va, font=fa)[2])
+            w_a = max(120, _text_w(draw, va_fit, fa))
             draw.rectangle((264, y + row_h - 14, min(580, 264 + w_a), y + row_h - 8), fill=C_ORANGE)
         elif win == "B":
-            w_b = max(120, draw.textbbox((0, 0), vb, font=fb)[2])
+            w_b = max(120, _text_w(draw, vb_fit, fb))
             draw.rectangle((624, y + row_h - 14, min(940, 624 + w_b), y + row_h - 8), fill=C_ORANGE)
         y += row_h
 
@@ -427,17 +484,17 @@ def render_vs_pin_card(pair: dict, items_by_id: dict[str, dict], out_path: Path,
     box_top = 1144
     draw.line((56, box_top - 14, W - 56, box_top - 14), fill=C_INK, width=2)
     f_pick_h = _load_font(FONT_MONO_BOLD, 20)
-    f_pick_b = _load_font(FONT_CANDIDATES_BOLD, 23)
+    f_pick_b = _load_font(FONT_CANDIDATES_BOLD, 22)
     for bx0, title, cond in [
-        (56, f"PICK {name_a.upper()[:16]} IF...", pair["en"]["cond_a"]),
-        (516, f"PICK {name_b.upper()[:16]} IF...", pair["en"]["cond_b"]),
+        (56, f"PICK {name_a.upper()} IF...", pair["en"]["cond_a"]),
+        (516, f"PICK {name_b.upper()} IF...", pair["en"]["cond_b"]),
     ]:
         draw.rounded_rectangle((bx0, box_top, bx0 + 428, 1362), radius=14, fill=C_CARD_BG, outline=C_GREEN, width=3)
-        draw.text((bx0 + 22, box_top + 18), title, font=f_pick_h, fill=C_GREEN)
-        ly = box_top + 56
-        for ln in textwrap.wrap(_ascii_clean(cond), width=31)[:4]:
+        draw.text((bx0 + 22, box_top + 18), _fit_line_px(draw, title, f_pick_h, 384), font=f_pick_h, fill=C_GREEN)
+        ly = box_top + 54
+        for ln in _wrap_px(draw, cond, f_pick_b, 384, 4):
             draw.text((bx0 + 22, ly), ln, font=f_pick_b, fill=C_INK)
-            ly += 34
+            ly += 33
 
     _draw_editorial_footer(draw, domain_label)
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -473,11 +530,13 @@ def render_pin_card(item: dict, out_path: Path, domain_label: str) -> None:
     sy = hero_top + 46
     for idx, (k, v) in enumerate(spec_rows):
         draw.line((rx, sy, W - 56, sy), fill=C_RULE, width=1)
-        draw.text((rx, sy + 12), k.upper(), font=_load_font(FONT_MONO_BOLD, 18), fill=C_SUB)
+        f_k = _load_font(FONT_MONO_BOLD, 18)
+        draw.text((rx, sy + 12), _fit_line_px(draw, k.upper(), f_k, 412), font=f_k, fill=C_SUB)
         val_f = _load_font(FONT_MONO_BOLD, 28) if idx == 0 else _load_font(FONT_CANDIDATES_BOLD, 24)
-        draw.text((rx, sy + 36), v, font=val_f, fill=C_ORANGE if idx == 0 else C_INK)
+        v_fit = _fit_line_px(draw, v, val_f, 412)
+        draw.text((rx, sy + 36), v_fit, font=val_f, fill=C_ORANGE if idx == 0 else C_INK)
         if idx == 0:
-            w_t = max(72, draw.textbbox((0, 0), v, font=val_f)[2])
+            w_t = max(72, _text_w(draw, v_fit, val_f))
             draw.rectangle((rx, sy + 70, rx + w_t, sy + 75), fill=C_ORANGE)
         sy += 76
 
@@ -490,23 +549,26 @@ def render_pin_card(item: dict, out_path: Path, domain_label: str) -> None:
     draw.rounded_rectangle((56, y, W - 56, y + 134), radius=14, fill=C_CARD_BG, outline=C_RULE, width=2)
     draw.rectangle((56, y, 68, y + 134), fill=C_GREEN)
     draw.text((88, y + 16), "WHY IT STANDS OUT", font=_load_font(FONT_MONO_BOLD, 20), fill=C_GREEN)
+    f_pro = _load_font(FONT_CANDIDATES_BOLD, 24)
     py = y + 48
-    for ln in textwrap.wrap(_ascii_clean(item["en"]["pros"][0]), width=56)[:2]:
-        draw.text((88, py), ln, font=_load_font(FONT_CANDIDATES_BOLD, 25), fill=C_INK)
+    for ln in _wrap_px(draw, item["en"]["pros"][0], f_pro, 836, 2):
+        draw.text((88, py), ln, font=f_pro, fill=C_INK)
         py += 36
 
     y += 152
     # THE 1 FLAW
     draw.rounded_rectangle((56, y, W - 56, y + 156), radius=14, fill="#FDF3EC", outline=C_ORANGE, width=3)
     draw.text((84, y + 16), "THE 1 FLAW BEFORE YOU BUY", font=_load_font(FONT_MONO_BOLD, 21), fill=C_ORANGE)
+    f_con = _load_font(FONT_CANDIDATES_BOLD, 24)
     cy = y + 52
-    for ln in textwrap.wrap(_ascii_clean(item["en"]["cons"][0]), width=56)[:3]:
-        draw.text((84, cy), ln, font=_load_font(FONT_CANDIDATES_BOLD, 25), fill=C_INK)
+    for ln in _wrap_px(draw, item["en"]["cons"][0], f_con, 840, 3):
+        draw.text((84, cy), ln, font=f_con, fill=C_INK)
         cy += 34
 
     # Bottom 2-col Amazon US vs Direct Import Checklist
     y = 1094
     draw.line((56, y - 16, W - 56, y - 16), fill=C_INK, width=2)
+    f_chk = _load_font(FONT_CANDIDATES_BOLD, 22)
     for bx0, accent, title, bullets in [
         (
             56,
@@ -525,7 +587,7 @@ def render_pin_card(item: dict, out_path: Path, domain_label: str) -> None:
         draw.text((bx0 + 22, y + 18), title, font=_load_font(FONT_MONO_BOLD, 21), fill=accent)
         by = y + 60
         for b in bullets:
-            draw.text((bx0 + 22, by), b, font=_load_font(FONT_CANDIDATES_BOLD, 23), fill=C_INK)
+            draw.text((bx0 + 22, by), _fit_line_px(draw, b, f_chk, 384), font=f_chk, fill=C_INK)
             by += 44
         draw.text((bx0 + 22, 1320), "Check live price on Hub ->", font=_load_font(FONT_MONO_BOLD, 18), fill=C_SUB)
 
@@ -568,7 +630,7 @@ def render_guide_or_tool_pin(
             draw = ImageDraw.Draw(im)
             short_n = _pin_name(it["id"], it, limit=18 if len(picks) == 3 else 22)
             tier_sym, _ = _price_tier(it)
-            _draw_centered(draw, short_n, cx, strip_bot - 76, _load_font(FONT_CANDIDATES_BOLD, 24), C_INK)
+            _draw_centered(draw, short_n, cx, strip_bot - 76, _load_font(FONT_CANDIDATES_BOLD, 24), C_INK, max_w=col_w - 20)
             _draw_centered(
                 draw,
                 f"TIER {tier_sym}  |  {_ascii_clean(it['brand']).upper()[:10]}",
@@ -576,34 +638,39 @@ def render_guide_or_tool_pin(
                 strip_bot - 40,
                 _load_font(FONT_MONO_BOLD, 18),
                 C_ORANGE,
+                max_w=col_w - 20,
             )
 
     # Editorial Decision / Matrix Table
     y = strip_bot + 16
     draw.line((56, y, W - 56, y), fill=C_INK, width=2)
-    draw.text((64, y + 12), _ascii_clean(table_title)[:44].upper(), font=_load_font(FONT_MONO_BOLD, 21), fill=C_ORANGE)
+    draw.text((64, y + 12), _fit_line_px(draw, table_title.upper(), _load_font(FONT_MONO_BOLD, 21), 872), font=_load_font(FONT_MONO_BOLD, 21), fill=C_ORANGE)
     y += 48
+    f_tl = _load_font(FONT_CANDIDATES_BOLD, 22)
+    f_tr = _load_font(FONT_CANDIDATES_REG, 22)
     for idx, (col_l, col_r) in enumerate(table_rows[:4]):
         draw.line((56, y, W - 56, y), fill=C_RULE, width=1)
         draw.text((64, y + 16), f"0{idx + 1}", font=_load_font(FONT_MONO_BOLD, 22), fill=C_ORANGE)
-        draw.text((112, y + 16), _short_val(col_l, 22), font=_load_font(FONT_CANDIDATES_BOLD, 23), fill=C_INK)
-        draw.text((396, y + 16), _short_val(col_r, 44), font=_load_font(FONT_CANDIDATES_REG, 22), fill=C_MUTED)
+        draw.text((112, y + 16), _fit_line_px(draw, col_l, f_tl, 268), font=f_tl, fill=C_INK)
+        draw.text((396, y + 16), _fit_line_px(draw, col_r, f_tr, 540), font=f_tr, fill=C_MUTED)
         y += 74
 
     # Orange Caveat Box + Green Verdict Strip
     cav_top = max(y + 18, 996)
     draw.rounded_rectangle((56, cav_top, W - 56, 1208), radius=14, fill="#FDF3EC", outline=C_ORANGE, width=3)
-    draw.text((84, cav_top + 18), _ascii_clean(caveat_title)[:44].upper(), font=_load_font(FONT_MONO_BOLD, 20), fill=C_ORANGE)
+    draw.text((84, cav_top + 18), _fit_line_px(draw, caveat_title.upper(), _load_font(FONT_MONO_BOLD, 20), 840), font=_load_font(FONT_MONO_BOLD, 20), fill=C_ORANGE)
+    f_cav = _load_font(FONT_CANDIDATES_BOLD, 23)
     cy = cav_top + 54
-    for ln in textwrap.wrap(_ascii_clean(caveat_body), width=56)[:4]:
-        draw.text((84, cy), ln, font=_load_font(FONT_CANDIDATES_BOLD, 24), fill=C_INK)
+    for ln in _wrap_px(draw, caveat_body, f_cav, 840, 4):
+        draw.text((84, cy), ln, font=f_cav, fill=C_INK)
         cy += 34
 
     draw.rounded_rectangle((56, 1232, W - 56, 1360), radius=14, fill=C_CARD_BG, outline=C_GREEN, width=3)
     draw.text((84, 1248), "HOW TO USE THIS GUIDE", font=_load_font(FONT_MONO_BOLD, 20), fill=C_GREEN)
+    f_ver = _load_font(FONT_CANDIDATES_BOLD, 22)
     vy = 1282
-    for ln in textwrap.wrap(_ascii_clean(verdict_note), width=58)[:2]:
-        draw.text((84, vy), ln, font=_load_font(FONT_CANDIDATES_BOLD, 23), fill=C_INK)
+    for ln in _wrap_px(draw, verdict_note, f_ver, 840, 2):
+        draw.text((84, vy), ln, font=f_ver, fill=C_INK)
         vy += 32
 
     _draw_editorial_footer(draw, domain_label)
