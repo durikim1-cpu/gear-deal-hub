@@ -63,9 +63,9 @@ def test_pin_plan_is_52_unique_one_to_one_urls(approved, cfg):
     assert (kinds.count("tool"), kinds.count("guide"), kinds.count("vs"), kinds.count("product")) == (2, 12, 15, 23)
     assert len(plan) == 52
     assert len({e["url"] for e in plan}) == 52 and len({e["png"] for e in plan}) == 52
-    assert {e["png"] for e in plan if e["kind"] == "tool"} == {"tool-macbook-dock-checker.png", "tool-ali-promo-calculator.png"}
-    assert {e["png"] for e in plan if e["kind"] == "guide"} == {f"guide-{g['slug']}.png" for g in GUIDES_EN}
-    assert {e["png"] for e in plan if e["kind"] == "vs"} == {f"vs-{p['slug']}.png" for p in VS_PAIRS}
+    assert {e["png"] for e in plan if e["kind"] == "tool"} == {"v2-tool-macbook-dock-checker.png", "v2-tool-ali-promo-calculator.png"}
+    assert {e["png"] for e in plan if e["kind"] == "guide"} == {f"v2-guide-{g['slug']}.png" for g in GUIDES_EN}
+    assert {e["png"] for e in plan if e["kind"] == "vs"} == {f"v2-vs-{p['slug']}.png" for p in VS_PAIRS}
     assert all(e["path"].startswith("/en/") and e["url"].endswith("?utm_source=pinterest") for e in plan)
     assert len(pin_plan(approved, cfg, max_pins=24)) == 24
 
@@ -95,7 +95,7 @@ def test_pinterest_feed_and_png_cards(built):
         assert not HANGUL.search(text)
     assert len(set(links)) == 52 and len(set(images)) == 52, "one unique landing URL and one unique image per pin"
     assert len(list((dist / "pins").glob("*.png"))) == 52
-    for name in ("tool-ali-promo-calculator.png", f"vs-{VS_PAIRS[0]['slug']}.png"):
+    for name in ("v2-tool-ali-promo-calculator.png", f"v2-vs-{VS_PAIRS[0]['slug']}.png"):
         with Image.open(dist / "pins" / name) as im:
             assert im.size == (1000, 1500)
 

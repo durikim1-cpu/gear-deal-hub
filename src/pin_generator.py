@@ -629,27 +629,27 @@ def pin_plan(approved_items: list[dict], cfg: dict, max_pins: int = 52) -> list[
     base_url = cfg["site"]["base_url"].rstrip("/")
     items_by_id = {it["id"]: it for it in approved_items}
     plan: list[dict] = [
-        {"kind": "tool", "key": "macbook-dock-checker", "png": "tool-macbook-dock-checker.png",
+        {"kind": "tool", "key": "macbook-dock-checker", "png": "v2-tool-macbook-dock-checker.png",
          "path": "/en/tools/macbook-dock-checker/",
          "title": "MacBook Dual-Monitor Dock Compatibility Checker (M1 / M2 / M3 / M4 Fix)",
          "desc": "Avoid dual-HDMI MST hubs that mirror screens on macOS. Check whether your MacBook chip needs DisplayLink or Clamshell Thunderbolt 4."},
-        {"kind": "tool", "key": "ali-promo-calculator", "png": "tool-ali-promo-calculator.png",
+        {"kind": "tool", "key": "ali-promo-calculator", "png": "v2-tool-ali-promo-calculator.png",
          "path": "/en/tools/ali-promo-calculator/",
          "title": "AliExpress Promo Code & Customs Calculator (Coins, Store Coupon, Code Tiers)",
          "desc": "Stack coins, the seller coupon and the promo-code tier in the right order, then check whether an import line applies before you pay."},
     ]
     for g in GUIDES_EN:
-        plan.append({"kind": "guide", "key": g["slug"], "png": f"guide-{g['slug']}.png", "path": f"/en/guides/{g['slug']}/",
+        plan.append({"kind": "guide", "key": g["slug"], "png": f"v2-guide-{g['slug']}.png", "path": f"/en/guides/{g['slug']}/",
                      "title": g["title"], "desc": f"{g['summary']} Caveat: {g['exclusions'][0]}"})
     for pair in active_pairs(items_by_id):
         a, b = items_by_id[pair["a"]], items_by_id[pair["b"]]
-        plan.append({"kind": "vs", "key": pair["slug"], "png": f"vs-{pair['slug']}.png", "path": f"/en/vs/{pair['slug']}/",
+        plan.append({"kind": "vs", "key": pair["slug"], "png": f"v2-vs-{pair['slug']}.png", "path": f"/en/vs/{pair['slug']}/",
                      "title": f"{vs_name(pair['a'], a)} vs {vs_name(pair['b'], b)}: Which One Fits Your Setup",
                      "desc": f"{pair['en']['dek']} Head-to-head specs, drawbacks and two conditional winners."})
     plan = plan[:max_pins]
     for item in _ranked_products(approved_items)[: max(0, max_pins - len(plan))]:
         slug = product_slug(item["id"])
-        plan.append({"kind": "product", "key": item["id"], "png": f"p-{slug}.png", "path": f"/en/p/{slug}/",
+        plan.append({"kind": "product", "key": item["id"], "png": f"v2-p-{slug}.png", "path": f"/en/p/{slug}/",
                      "title": f"{item['en']['title']} — Compatibility & Real-World Caveats",
                      "desc": f"{item['en']['summary']} Caveat before buying: {item['en']['cons'][0]}"})
     for entry in plan:
